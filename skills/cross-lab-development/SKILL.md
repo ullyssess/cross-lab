@@ -69,13 +69,16 @@ model. Keys and allowed values: see `## Model Roster`.
 invocation-argument overrides on top. Validate per `## Model Roster`: an
 unknown key, or a `planner`/`reviewer.*` value outside
 `{opus, sonnet, haiku, fable}` = STOP. Set `$IMPL_MODEL`, `$REV_LIGHT`,
-`$REV_DEFAULT`, `$REV_HEAVY`, `$REV_FINAL`, `$PLANNER_MODEL`.
+`$REV_DEFAULT`, `$REV_HEAVY`, `$REV_FINAL`, `$PLANNER_MODEL`, and the reviewer
+efforts `$REV_LIGHT_EFFORT`, `$REV_DEFAULT_EFFORT`, `$REV_HEAVY_EFFORT`,
+`$REV_FINAL_EFFORT` from `[reviewer_effort]` (empty or missing section = pass
+no `effort`).
 
 **B. Print the effective roster and the run budget** — every run must show
 what it is flying on and what it may spend (see `### Run budget`):
 
 ```
-Roster: planner=opus(session) implementer=gpt-5.5 reviewer=haiku/opus/opus final=opus
+Roster: planner=opus(session) implementer=gpt-6.2-sol plan_reviewer=gpt-6.2-sol reviewer=sonnet/opus/opus@high final=opus@high
 Budget: 3 fix/task, 2 blocked/task, pool 6 (= task count)
 ```
 
@@ -135,8 +138,10 @@ is not a reason to skip it.
 1. After roster + budget, before Task 1, dispatch **in the background**
    (`run_in_background: true`) with a net armed first (see `## Heartbeat`):
    ```bash
-   bash "${CLAUDE_SKILL_DIR}/scripts/xlab-plan-review.sh" --plan "$PLAN" --worktree "$WORKTREE" --round 1 --model "$PLAN_REV_MODEL"
+   bash "${CLAUDE_SKILL_DIR}/scripts/xlab-plan-review.sh" --plan "$PLAN" --worktree "$WORKTREE" --round 1 --model "$PLAN_REV_MODEL" --effort high
    ```
+   Plan review runs at `--effort high` (the script default is `xhigh`) — a
+   read-only pass over one document; pass the same effort on every round.
    `$PLAN_REV_MODEL`: invocation override `plan_reviewer=…` > roster
    `plan_reviewer` > the effective implementer. Always pass it — the script's
    own roster fallback never sees a per-run override. The report lands in
@@ -173,7 +178,8 @@ OpenAI models before writing, and writes your copy, never the bundled file:
 ```bash
 bash "${CLAUDE_SKILL_DIR}/scripts/set-model"                        # show roster
 bash "${CLAUDE_SKILL_DIR}/scripts/set-model" reviewer.default opus  # set a role
-bash "${CLAUDE_SKILL_DIR}/scripts/set-model" implementer gpt-5.5    # probes first
+bash "${CLAUDE_SKILL_DIR}/scripts/set-model" implementer gpt-6.2-sol  # probes first
+bash "${CLAUDE_SKILL_DIR}/scripts/set-model" reviewer_effort.heavy high  # none = clear
 ```
 
 | Role | Who | How the skill sets the model | Allowed values |
@@ -182,22 +188,28 @@ bash "${CLAUDE_SKILL_DIR}/scripts/set-model" implementer gpt-5.5    # probes fir
 | implementer | codex CLI | `xlab-dispatch.sh --model <model>` | full OpenAI model string |
 | plan_reviewer | codex CLI, read-only | `xlab-plan-review.sh --model <model>`; empty = implementer | full OpenAI model string or empty |
 | reviewer (`light`/`default`/`heavy`/`final`) | Claude subagent | `Agent(model: <alias>)` | `opus`/`sonnet`/`haiku`/`fable` |
+| reviewer_effort (`light`/`default`/`heavy`/`final`) | same subagent | `Agent(effort: <level>)`; empty = omit | `low`/`medium`/`high`/`xhigh`/`max` or empty |
 
 **Precedence:** invocation arguments > roster file > bundled defaults.
 
 **Single-run override** (persists nothing):
 
 ```
-/cross-lab-development implementer=gpt-5.5 reviewer.heavy=opus
+/cross-lab-development implementer=gpt-6.1-sol reviewer.heavy=opus
 ```
 
 Override keys: `planner`, `implementer`, `plan_reviewer`, `reviewer.light`,
-`reviewer.default`, `reviewer.heavy`, `reviewer.final`, `budget=N`; plus
+`reviewer.default`, `reviewer.heavy`, `reviewer.final`,
+`reviewer_effort.light|default|heavy|final`, `budget=N`; plus
 `plan_review=off`.
 
 **Which OpenAI models work is a property of the account, not the CLI.** A
 ChatGPT-plan codex rejects some models that an API-key account accepts. Probe
 C is what tells you — never assume a model string is live because it exists.
+**But an outdated codex CLI returns the same 400 "not supported when using
+Codex with a ChatGPT account".** For a model listed in
+`~/.codex/models_cache.json`, upgrade the CLI and re-probe before telling the
+user their account lacks it.
 
 **Validation (every violation = STOP, never guess):**
 - unknown key, in the file or in the arguments;
@@ -206,10 +218,13 @@ C is what tells you — never assume a model string is live because it exists.
   reviewer breaks **no codex self-review**: the point of cross-lab
   (different blind spots on either side of the loop) evaporates;
 - `plan_reviewer` must be an OpenAI model string or empty — a Claude alias
-  there would make the plan's author review the plan.
+  there would make the plan's author review the plan;
+- a `reviewer_effort.*` value outside `{low, medium, high, xhigh, max}` or
+  empty — in particular `ultra`, which exists only on the OpenAI ladder.
 
-`model_reasoning_effort` is **not** part of the roster — it follows the
-*Codex Effort Scaling* table.
+The implementer's `model_reasoning_effort` is **not** part of the roster — it
+follows the *Codex Effort Scaling* table. Plan review runs at `high`; the
+planner's effort is a session setting the skill cannot change.
 
 **Quota exhaustion is not a licence to switch models.** If a roster model dies
 on a limit, stop, quote the raw error, and let the user choose: wait, or a
@@ -334,7 +349,9 @@ Verbatim matters: paraphrase is where an explicit flag disappears. No matches
    `<SP>/subagent-driven-development/task-reviewer-prompt.md` filled in:
    brief path, report path, package path, Global Constraints verbatim.
    Model per diff size/risk: small mechanical → `$REV_LIGHT`, typical →
-   `$REV_DEFAULT`, architecture/security-touching → `$REV_HEAVY`. All SDD
+   `$REV_DEFAULT`, architecture/security-touching → `$REV_HEAVY`. Dispatch as
+   `Agent(model: $REV_X, effort: $REV_X_EFFORT)` with the tier's effort;
+   omit `effort` when it is empty. All SDD
    reviewer rules apply (no pre-judging findings, no "do not flag").
    Controller spot-checks over the diff:
    ```bash
@@ -382,7 +399,7 @@ A matching entry exists → strengthen it, never add a second one. Write
 separately as `docs(lessons): <id>` — only after the codex run has finished.
 
 After all tasks: final whole-branch review by a Claude subagent on
-`$REV_FINAL`, using `<SP>/requesting-code-review/code-reviewer.md` with a
+`$REV_FINAL` at `effort: $REV_FINAL_EFFORT`, using `<SP>/requesting-code-review/code-reviewer.md` with a
 package from `git merge-base main HEAD`..HEAD. Findings → ONE codex fix
 dispatch (resume the last task's session or a fresh one with full context)
 → re-review. Then superpowers:finishing-a-development-branch.

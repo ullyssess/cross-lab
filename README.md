@@ -52,7 +52,7 @@ Aktualizacja: `/plugin marketplace update cross-lab`.
    (komendy + oczekiwany wynik) i **STOP conditions**.
 2. Uruchom: `/cross-lab-development docs/plans/<plan>.md`.
    Jednorazowe nadpisania wpisuje się w wywołaniu, np.
-   `/cross-lab-development implementer=gpt-5.5 budget=10 plan_review=off`.
+   `/cross-lab-development implementer=gpt-6.1-sol budget=10 plan_review=off`.
 3. Claude zakłada worktree, robi review planu przez codexa, a potem dla
    każdego taska: brief → dispatch codexa w tle → kontrola `.git` → review
    → ewentualne rundy poprawek → wpis do ledgera.
@@ -71,9 +71,14 @@ ich nie nadpisze:
 ```bash
 S=~/.claude/plugins/cache/cross-lab/cross-lab/*/skills/cross-lab-development/scripts
 bash $S/set-model                          # pokaż roster
-bash $S/set-model implementer gpt-5.5      # sprawdza model na koncie przed zapisem
+bash $S/set-model implementer gpt-6.2-sol  # sprawdza model na koncie przed zapisem
 bash $S/set-model reviewer.default sonnet
+bash $S/set-model reviewer_effort.heavy high  # effort recenzenta; none = domyślny
 ```
+
+Domyślnie: planner `opus`, implementer i plan_reviewer `gpt-6.2-sol`,
+reviewer `sonnet`/`opus`/`opus`/`opus`, effort recenzentów heavy i final `high`.
+Review planu leci na effort `high`.
 
 | Rola | Kto | Wartości |
 |---|---|---|
@@ -81,10 +86,13 @@ bash $S/set-model reviewer.default sonnet
 | implementer | codex | pełna nazwa modelu OpenAI |
 | plan_reviewer | codex, tylko odczyt (puste = implementer) | model OpenAI albo puste |
 | reviewer.light/default/heavy/final | subagent Claude | `opus` / `sonnet` / `haiku` / `fable` |
+| reviewer_effort.light/default/heavy/final | ten sam subagent | `low` / `medium` / `high` / `xhigh` / `max` albo puste |
 
 Dostępność modeli OpenAI zależy od konta: na planie ChatGPT część modeli
 zwraca `400 … not supported when using Codex with a ChatGPT account`.
-`set-model` i preflight skilla to wykrywają.
+`set-model` i preflight skilla to wykrywają. Ten sam błąd daje **nieaktualne
+codex CLI** — zanim uznasz, że konto nie ma modelu, zaktualizuj CLI
+(`npm i -g @openai/codex` albo `brew upgrade --cask codex`) i sprawdź ponownie.
 
 ## Rejestr lekcji (opcjonalny, per repo)
 

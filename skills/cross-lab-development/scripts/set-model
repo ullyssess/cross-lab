@@ -3,7 +3,8 @@
 #
 #   set-model                          # show the roster
 #   set-model reviewer.default opus    # set a role's model
-#   set-model implementer gpt-5.5      # probes the model before writing
+#   set-model implementer gpt-6.2-sol  # probes the model before writing
+#   set-model reviewer_effort.heavy high  # reviewer effort; none = clear
 #
 # Roles are FIXED — this only swaps the models bound to them.
 # Writes to ~/.claude/cross-lab/models.toml (copied from the bundled defaults
@@ -14,6 +15,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 BUNDLED="$HERE/../models.toml"
 ROSTER="$(bash "$HERE/roster-path.sh")"
 ALIASES=(opus sonnet haiku fable)
+EFFORTS=(low medium high xhigh max)   # Agent(effort:) — empty = pass none
 
 die() { printf 'set-model: %s\n' "$*" >&2; exit 1; }
 
@@ -36,6 +38,9 @@ show() {
   printf '  reviewer.default   = %-16s (typical task)\n' "$(get reviewer default)"
   printf '  reviewer.heavy     = %-16s (architecture / security)\n' "$(get reviewer heavy)"
   printf '  reviewer.final     = %-16s (whole-branch review)\n' "$(get reviewer final)"
+  printf '  reviewer effort    = light:%s default:%s heavy:%s final:%s  (empty = default)\n' \
+    "$(get reviewer_effort light)" "$(get reviewer_effort default)" \
+    "$(get reviewer_effort heavy)" "$(get reviewer_effort final)"
 }
 
 [ $# -eq 0 ] && { show; exit 0; }
@@ -51,9 +56,20 @@ case "$ROLE" in
   reviewer.default) SECTION=reviewer;      KEY=default; KIND=alias ;;
   reviewer.heavy)   SECTION=reviewer;      KEY=heavy;   KIND=alias ;;
   reviewer.final)   SECTION=reviewer;      KEY=final;   KIND=alias ;;
+  reviewer_effort.light|reviewer_effort.default|reviewer_effort.heavy|reviewer_effort.final)
+                    SECTION=reviewer_effort; KEY="${ROLE#reviewer_effort.}"; KIND=effort ;;
   *) die "unknown role: $ROLE
-allowed: planner, implementer, plan_reviewer, reviewer.light, reviewer.default, reviewer.heavy, reviewer.final" ;;
+allowed: planner, implementer, plan_reviewer, reviewer.light, reviewer.default, reviewer.heavy, reviewer.final,
+         reviewer_effort.light, reviewer_effort.default, reviewer_effort.heavy, reviewer_effort.final" ;;
 esac
+
+# Reviewer effort: the Agent(effort:) enum, or "none" (= empty, pass no effort).
+if [ "$KIND" = effort ]; then
+  [ "$VALUE" = none ] && VALUE=""
+  ok=0; [ -z "$VALUE" ] && ok=1
+  for e in "${EFFORTS[@]}"; do [ "$VALUE" = "$e" ] && ok=1; done
+  [ "$ok" = 1 ] || die "'$VALUE' is not allowed for $ROLE. Allowed: ${EFFORTS[*]} or none"
+fi
 
 # planner and reviewer.* feed the Agent tool's `model` enum -> aliases ONLY.
 # An OpenAI model as reviewer would break "no codex self-review".
@@ -89,6 +105,12 @@ if [ "$ROSTER" -ef "$BUNDLED" ]; then
   mkdir -p "$HOME/.claude/cross-lab"
   cp "$BUNDLED" "$HOME/.claude/cross-lab/models.toml"
   ROSTER="$HOME/.claude/cross-lab/models.toml"
+fi
+
+# Rosters copied before reviewer effort existed lack the section: add it empty
+# (empty = pass no effort = the old behaviour), then set the one key.
+if [ "$KIND" = effort ] && ! grep -q '^\[reviewer_effort\]' "$ROSTER"; then
+  printf '\n[reviewer_effort]\nlight   = ""\ndefault = ""\nheavy   = ""\nfinal   = ""\n' >> "$ROSTER"
 fi
 
 TMPF="$(mktemp)"
