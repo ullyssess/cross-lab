@@ -1,6 +1,6 @@
 ---
 name: cross-lab-development
-description: Execute a ready implementation plan with codex (OpenAI) as the implementer and Claude as controller + reviewer; findings loop until review is clean. Use on /cross-lab-development, "codex implements, Claude reviews", or when a plan from superpowers:writing-plans is ready for execution and the user wants a second model lab writing the code. Fall back to superpowers:subagent-driven-development only when codex is unavailable (limit/quota/auth/outage) or the task cannot run in an isolated worktree — say so before falling back. One loud exception: plan review, only when the project has scripts/gpt-review.py, may fall back to the OpenAI Responses API on a ChatGPT quota; the report header names the reviewer.
+description: Execute a ready implementation plan with codex (OpenAI) as the implementer and Claude as controller + reviewer; findings loop until review is clean. Use on /cross-lab-development, "codex implements, Claude reviews", or when a plan from superpowers:writing-plans is ready for execution and the user wants a second model lab writing the code. Codex stays first. When the project ships the GPT API scripts, a ChatGPT subscription limit or an open ~/.codex/xlab-quota.json window is the loud Responses API fallback for plan review, dispatch, inline review, the model probe, and the audit pass. The marker is `gpt-api (fallback, codex quota until` or `gpt-api (fallback, forced)`. Auth, outage, and any other CLI error go to cross-lab-copilot, then superpowers:subagent-driven-development. Never run codex with OPENAI_API_KEY. Without those scripts, keep the plain Codex path.
 ---
 
 # Cross-Lab Development
@@ -20,20 +20,60 @@ shown — one simple `bash <script> <args>` per Bash call. Inline `$(...)`,
 `&&` chains, loops and heredocs trip the permission classifier and prompt
 every time; that logic lives inside the scripts for this reason.
 
-**When NOT to fall back to SDD.** A contraindication means codex technically
-cannot do the job:
+**Fallback order.** Codex stays first. A contraindication is the point where
+codex technically cannot do the job:
 
-- codex unavailable — limit, quota, auth error, provider outage, out of
-  credits. **Plan review has one loud exception:** when the project has
-  `scripts/gpt-review.py`, a ChatGPT-subscription quota during plan review
-  is not this contraindication. The project's `scripts/xlab-plan-review.sh`
-  reviews the plan through the OpenAI Responses API and names the reviewer
-  in the report header (see `### Plan review by codex`). Auth, outage, task
-  implementation, and any project without that script still mean codex cannot
-  do the job;
+- **Subscription limit, or an open window** in `~/.codex/xlab-quota.json`
+  (`resets_at` still in the future; `XLAB_QUOTA_STATE` overrides the path).
+  When the project ships the scripts, this is the loud GPT API fallback, not
+  a switch to SDD. It covers plan review (`scripts/xlab-plan-review.sh`,
+  needs `scripts/gpt-review.py`), dispatch (`scripts/xlab-dispatch.sh`, needs
+  `scripts/gpt-agent.py`), inline review (`scripts/inline-codex-review.sh`),
+  the model probe (`scripts/xlab-model-probe.sh`), and the audit pass
+  (`scripts/audit-codex-pass.sh`). Use the project script when that file is
+  present. Otherwise keep the plain Codex path (the plugin script, or raw
+  `codex` for the probe). Do not dispatch Codex while `resets_at` is still
+  in the future: `python3 "$WORKTREE/scripts/xlab-quota.py" active` exits 0
+  and prints `until=<Europe/Warsaw time>` when the window is open.
+- **Auth, outage, any other CLI error** do not take the GPT API fallback.
+  They go to `cross-lab-copilot`, then superpowers:subagent-driven-development.
+  Say so before leaving codex. Never run `codex` with `OPENAI_API_KEY` set.
+  Codex-via-API-key is disabled for this org. The key is only for the
+  Responses API scripts.
 - the task needs tooling codex's sandbox lacks — Docker, a live database,
   network when the run pins `--network false`;
 - no isolated worktree available.
+
+**Loud fallback markers.** The only approved exception to "never a silent
+model fallback" is this fallback, and only when the project script ran it.
+The marker is `gpt-api (fallback, codex quota until` or
+`gpt-api (fallback, forced)`. A match that closes the parenthesis immediately
+after `quota` does not match the `until` header. Without one of those two
+markers, exit 7 escalates as before: one retry, then checkpoint, no loop.
+
+Flags, on the project scripts: `XLAB_NO_API_FALLBACK=1` leaves the quota on
+exit 7 (no API call); `XLAB_FORCE_API_FALLBACK=1` skips codex and, with no
+open window, the marker is `gpt-api (fallback, forced)`; `XLAB_FALLBACK_MODEL`
+overrides the fallback model (default: the model codex would have used);
+`XLAB_QUOTA_STATE` overrides the quota file; `XLAB_SESSION_DIR` overrides
+`~/.codex/xlab-sessions/`. Show or clear the window with
+`python3 "$WORKTREE/scripts/xlab-quota.py" show` or `clear`.
+
+The key is `OPENAI_API_KEY`, or, when that is empty, the macOS Keychain
+service `openai-api-key`. The interactive `security add-generic-password -w`
+prompt truncates input to 128 characters. An `sk-proj` key is 164 characters;
+a truncated entry returns HTTP 401. Tell the user to store it from zsh; do
+not run this yourself, and do not take the key from chat. Do not paste the
+key into the chat, a log, or a commit:
+
+```zsh
+read -s "K?Klucz: " && security add-generic-password -U -a "$USER" -s openai-api-key -w "$K"; unset K
+```
+
+The GPT implementer's shell (`scripts/gpt-agent.py`) starts only inside
+`sandbox-exec` (macOS) or `bwrap` (Linux). If neither is on PATH, commands
+refuse to run. The probe and the audit pass are read-only. Codex's own
+`workspace-write` sandbox is unchanged on a real Codex run.
 
 "This looks easier if I do it myself" is never a contraindication. When the
 blocker is only PART of a task (a Docker-backed test run, a DB migration
@@ -89,18 +129,33 @@ Budget: 3 fix/task, 2 blocked/task, pool 6 (= task count)
 ```
 
 **C. Probe the implementer.** A real, cheap call — the only way to tell "model
-does not exist" from "model exists, but not on your plan":
+does not exist" from "model exists, but not on your plan". When the worktree
+has `scripts/xlab-model-probe.sh`, run that. The fallback probe is read-only.
+Otherwise keep the plain Codex probe:
+
+```bash
+bash "$WORKTREE/scripts/xlab-model-probe.sh" --model "$IMPL_MODEL" --out "$SCRATCH/probe-impl.txt"
+```
 
 ```bash
 codex exec -m "$IMPL_MODEL" --sandbox read-only --skip-git-repo-check -o "$SCRATCH/probe-impl.txt" "reply with exactly: MODEL_OK"
 ```
 
-Then check that `$SCRATCH/probe-impl.txt` exists and contains `MODEL_OK`.
-**Check the `-o` file, never stdout.** `codex exec` echoes the prompt into
+Then check the output file, never stdout:
+
+```bash
+grep -q MODEL_OK "$SCRATCH/probe-impl.txt"
+```
+
+**`grep -q` the file, never stdout.** `codex exec` echoes the prompt into
 stdout, so grepping the stream matches the echoed prompt and reports success
-for a model that never ran. On an unavailable model the `-o` file is never
-created. Failure → **stop**, show the raw error, ask the user for a different
-model. Typical failure on a ChatGPT-plan account:
+for a model that never ran. On an unavailable model the file is never
+created. A fallback that writes `MODEL_OK` is a successful probe; stderr
+names `implementer: gpt-api (fallback, codex quota until` or
+`fallback, forced`. Do not run the raw `codex exec` while
+`python3 "$WORKTREE/scripts/xlab-quota.py" active` exits 0. Any other
+failure → **stop**, show the raw error, ask the user for a different model.
+Typical failure on a ChatGPT-plan account:
 `"The '<model>' model is not supported when using Codex with a ChatGPT account."`
 
 **D. Probe the reviewer.** One subagent on `$REV_DEFAULT` with the prompt
@@ -176,42 +231,18 @@ is not a reason to skip it.
      and writes that decision into the r2 report.
    - `4` BLOCKED (any round) → stop, escalate to the user with the reports.
      Likewise a **second rejection of the same finding** in r2.
-   - **Exit 7 (codex failed, round not spent).** If the report header
-     contains `reviewer: gpt-api (fallback, codex quota)` or
-     `reviewer: gpt-api (fallback, forced)`, the OpenAI Responses API
-     fallback already ran (`scripts/gpt-review.py`). The verdict — exit `0`
-     APPROVED, `3` REVISE, `4` BLOCKED — is valid. Continue as after a codex
-     review; the round counts. If that header is absent, escalate as before:
-     re-run the same round once, then checkpoint, and do not loop. Non-quota
-     codex failures (auth, outage, a bad response) still exit 7 and do not
-     call the API. Never run `codex` with `OPENAI_API_KEY` set —
-     Codex-via-API-key is disabled for this org. The key belongs only to the
-     Responses API fallback.
+   - **Exit 7 (codex failed, round not spent).** Same header rule as
+     **Loud fallback markers.** If the report header contains
+     `reviewer: gpt-api (fallback, codex quota until` or
+     `gpt-api (fallback, forced)`, the OpenAI Responses API fallback already
+     ran. The verdict — exit `0` APPROVED, `3` REVISE, `4` BLOCKED — is
+     valid. Continue as after a codex review; the round counts. A header
+     that closes the parenthesis right after `quota` is not this marker.
+     If neither marker is present, escalate as before: re-run the same round
+     once, then checkpoint, and do not loop. Auth, outage, and a bad response
+     still exit 7 and do not call the API.
    - `9` → there is no round 3. A plan that still needs work after r2 is a
      new plan (new file).
-
-   The fallback is the **one approved exception** to "never a silent model
-   fallback", and only when the project has `scripts/gpt-review.py`. It is
-   loud: stderr and the report header both name the reviewer. Flags, on the
-   project script: `XLAB_NO_API_FALLBACK=1` leaves a quota on exit 7 (no API
-   call); `XLAB_FORCE_API_FALLBACK=1` skips codex and the header says
-   `reviewer: gpt-api (fallback, forced)`; `XLAB_FALLBACK_MODEL` overrides
-   the fallback model (default: the model codex would have used).
-
-   The key is `OPENAI_API_KEY`, or, when that is empty, the macOS Keychain
-   service `openai-api-key` (`security find-generic-password -a "$USER" -s openai-api-key -w`).
-   The interactive `security add-generic-password -w` prompt (no value on
-   the command line) truncates input to 128 characters. An `sk-proj` key is
-   164 characters; a truncated entry returns HTTP 401. Tell the user to
-   store it from zsh; do not run this yourself, and do not take the key
-   from chat. `-U` replaces an existing item:
-
-   ```zsh
-   read -s "K?Klucz: " && security add-generic-password -U -a "$USER" -s openai-api-key -w "$K"; unset K
-   ```
-
-   Do not paste the key into the chat, a log, or a commit. The script does
-   not print it.
 3. **Hash gate for Task 1:** `plan_sha256` in the latest report must equal
    `shasum -a 256` of the current plan. A plan edited after the last report
    needs another round within the cap, or the user's explicit go.
@@ -282,12 +313,10 @@ planner's effort is a session setting the skill cannot change.
 **Quota exhaustion is not a licence to switch models.** If a roster model dies
 on a limit, stop, quote the raw error, and let the user choose: wait, or a
 single-run override to another model. Never write a fallback into the roster.
-**Never a silent model fallback.** The one approved exception is loud and
-narrow: plan review, only when the project has `scripts/gpt-review.py`, only
-for a ChatGPT-subscription quota (or `XLAB_FORCE_API_FALLBACK=1`). The report
-header says `reviewer: gpt-api (fallback, codex quota)` or
-`reviewer: gpt-api (fallback, forced)`, and the verdict stands. Without that
-header, nothing changed — see `### Plan review by codex`.
+**Never a silent model fallback.** The one approved exception is the loud
+GPT API fallback in **Fallback order**, and only when the project script ran
+it. The marker is `gpt-api (fallback, codex quota until` or
+`gpt-api (fallback, forced)`. Without that marker, nothing changed.
 
 **Cheap work may go to a cheaper model on purpose** — a mechanical task
 (transcription from a complete spec, rename, mass key add, lockfile regen,
@@ -348,8 +377,18 @@ Verbatim matters: paraphrase is where an explicit flag disappears. No matches
    # (a) foreground — instant
    bash "${CLAUDE_SKILL_DIR}/scripts/xlab-gitmeta.sh" --worktree "$WORKTREE" --out-dir "$SCRATCH" --tag task-N-gitmeta --phase pre
    ```
+   When the worktree has `scripts/gpt-agent.py`, run the project's dispatch.
+   That script owns the loud quota fallback and skips Codex while the quota
+   window is open. Otherwise the plugin script. While
+   `python3 "$WORKTREE/scripts/xlab-quota.py" active` exits 0, do not run the
+   plugin script and do not run raw `codex`.
+
    ```bash
-   # (b) run_in_background: true — MANDATORY, never synchronous
+   # (b) run_in_background: true — project script, when scripts/gpt-agent.py exists
+   bash "$WORKTREE/scripts/xlab-dispatch.sh" --worktree "$WORKTREE" --brief "$SCRATCH/task-N-codex-brief.md" --out "$SCRATCH/task-N-report.txt" --model "$IMPL_MODEL" --effort EFFORT --network false
+   ```
+   ```bash
+   # (b) run_in_background: true — plugin script otherwise. MANDATORY, never synchronous
    bash "${CLAUDE_SKILL_DIR}/scripts/xlab-dispatch.sh" --worktree "$WORKTREE" --brief "$SCRATCH/task-N-codex-brief.md" --out "$SCRATCH/task-N-report.txt" --model "$IMPL_MODEL" --effort EFFORT --network false
    ```
    **The dispatch ALWAYS goes out with `run_in_background: true`.** A codex
@@ -367,9 +406,16 @@ Verbatim matters: paraphrase is where an explicit flag disappears. No matches
    `xlab-dispatch.sh` can die within a second on a missing worktree, brief,
    auth error or CLI start failure, and the background id comes back all the
    same. The only proof of a real run is the `session id:` line in
-   `$OUT.log` — check it first thing on the notification. No `session id:` is
-   a FAILED START, handled as a CLI error (one retry, then escalate), never as
-   a finished task. A run that returns within seconds is suspect by definition.
+   `$OUT.log` — check it first thing on the notification. `session id: gpt-api-…`
+   satisfies that grep. No `session id:` is a FAILED START, handled as a CLI
+   error (one retry, then escalate), never as a finished task. A run that
+   returns within seconds is suspect by definition.
+
+   **Quota fallback is an implementer result.** If stderr or the report
+   contains `implementer: gpt-api (fallback, codex quota until <Europe/Warsaw time>)`
+   or `fallback, forced`, treat the run as the implementer: same files, same
+   exit, same report block. Without that marker, a quota or CLI error
+   escalates as in the status table (not a silent model switch).
 
    The one-writer rule holds: exactly one codex run in flight per worktree —
    never dispatch task N+1 while N is still running. Keep the `session id:`
@@ -427,7 +473,15 @@ Verbatim matters: paraphrase is where an explicit flag disappears. No matches
 7. **Fix loop (verdict FIX):** write the findings to
    `$SCRATCH/task-N-findings.md` (one bullet per finding: file:line, what is
    wrong, expected direction; plus a reminder of the report requirement) →
-   same dispatch script with `--resume`, **also `run_in_background: true`**:
+   same dispatch script with `--resume`, **also `run_in_background: true`**.
+   Use the project script when `scripts/gpt-agent.py` exists, otherwise the
+   plugin script. `--resume` of a `gpt-api-…` id reloads
+   `~/.codex/xlab-sessions/<id>.json` (`XLAB_SESSION_DIR` overrides the
+   directory). A Codex session id has no GPT transcript: stderr says so and
+   a new GPT session starts. That is not a resume of the Codex thread.
+   ```bash
+   bash "$WORKTREE/scripts/xlab-dispatch.sh" --worktree "$WORKTREE" --resume "SESSION_ID" --brief "$SCRATCH/task-N-findings.md" --out "$SCRATCH/task-N-fix-report.txt" --model "$IMPL_MODEL" --effort EFFORT --network false
+   ```
    ```bash
    bash "${CLAUDE_SKILL_DIR}/scripts/xlab-dispatch.sh" --worktree "$WORKTREE" --resume "SESSION_ID" --brief "$SCRATCH/task-N-findings.md" --out "$SCRATCH/task-N-fix-report.txt" --model "$IMPL_MODEL" --effort EFFORT --network false
    ```
@@ -463,6 +517,20 @@ package from `git merge-base main HEAD`..HEAD. Findings → ONE codex fix
 dispatch (resume the last task's session or a fresh one with full context)
 → re-review. Then superpowers:finishing-a-development-branch.
 
+**Inline review and the audit pass are not steps of this loop.** When the
+project has the script, use it instead of a raw `codex` call. Without the
+script, keep the plain Codex path (and, for this loop, the Claude review
+above).
+
+- `scripts/inline-codex-review.sh` reviews a branch Claude wrote. A header
+  with `reviewer: gpt-api (fallback, codex quota until` or
+  `gpt-api (fallback, forced)` means the verdict stands. Any other exit 7
+  escalates as before. The fallback attaches the branch diff and the
+  snapshot's file contents to the API call. A brief with only
+  `git diff --stat` is not enough — do not drop the diff or the snapshot.
+- `scripts/audit-codex-pass.sh` uses the same header rule. Its fallback is
+  read-only.
+
 ## Codex Effort Scaling
 
 | Task profile | `model_reasoning_effort` |
@@ -491,7 +559,7 @@ them only on explicit user opt-in.
 | DONE_WITH_CONCERNS | read CONCERNS first; correctness/scope doubts → resolve before review; observations → note and proceed |
 | NEEDS_CONTEXT | answer via `xlab-dispatch.sh --resume SESSION_ID` with the missing context |
 | BLOCKED | (a) context problem → resume with context; (b) too hard → re-dispatch at higher effort; (c) 2 failed rounds → ASK THE USER whether a Claude subagent takes over (breaks cross-lab — their call); (d) plan wrong → escalate |
-| CLI error / quota exhausted | retry once; then report the exact error and offer plain SDD — never silently fall back. Plan-review quota is the one loud exception, and only when the project has `scripts/gpt-review.py` (`### Plan review by codex`) |
+| CLI error / quota exhausted | If stderr or the report has `implementer: gpt-api (fallback, codex quota until <Europe/Warsaw time>)` or `fallback, forced`, the run is the implementer result: same files, same exit, and `session id: gpt-api-…` satisfies the session grep. Without that marker: retry once, then report the exact error and offer `cross-lab-copilot`, then SDD. Never a silent fallback. Do not dispatch Codex while `resets_at` is still in the future. |
 
 ## Heartbeat
 
@@ -551,7 +619,7 @@ the open `dispatch_id`s (exit code, artefacts) first.
   forbids reading them, but exclusion beats prohibition.
 - **No Codex-via-API-key.** Never run `codex` with `OPENAI_API_KEY` set.
   Codex-via-API-key is disabled for this org. The key is only for the
-  plan-review Responses API fallback (`scripts/gpt-review.py`).
+  Responses API fallback (`scripts/gpt-review.py`, `scripts/gpt-agent.py`).
 - **Briefs via stdin** from scratch files (argv limits, process-listing
   leaks). Clean up scratch files per task.
 - **No codex self-review.** The final review is Claude's; do not
@@ -568,8 +636,9 @@ Never:
 - skip the re-review after a fix round;
 - use `codex exec resume --last` (session race) — always the recorded id;
 - silently substitute a different model when a roster model is unavailable
-  (plan review's GPT API fallback is the one approved exception, and only
-  when the report header names `reviewer: gpt-api` — see `### Plan review by codex`);
+  (the one approved exception is the loud GPT API fallback, and only when
+  the text contains `gpt-api (fallback, codex quota until` or
+  `gpt-api (fallback, forced)` — see **Fallback order**);
 - probe a model by grepping codex's stdout — it echoes the prompt; check the
   `-o` file;
 - hardcode the superpowers plugin version or marketplace in paths;

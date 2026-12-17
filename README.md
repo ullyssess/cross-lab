@@ -64,6 +64,16 @@ Codex works in the background. Claude ends its turn with the task ID and comes
 back when codex finishes. A safety net for a hung process is armed with
 `CronCreate`, or with `ScheduleWakeup` inside `/loop`.
 
+A project that ships `scripts/gpt-review.py` and `scripts/gpt-agent.py` has
+one loud exception. A ChatGPT subscription limit, or an open window in
+`~/.codex/xlab-quota.json`, sends plan review, dispatch, inline review, the
+model probe, and the audit pass through the OpenAI Responses API. The marker
+is `gpt-api (fallback, codex quota until <Europe/Warsaw time>)` or
+`gpt-api (fallback, forced)`. Auth, outage, and other CLI errors go to
+`cross-lab-copilot`, then SDD. Codex is never started with `OPENAI_API_KEY`.
+Without those scripts the path stays plain Codex. The controller procedure
+is `skills/cross-lab-development/SKILL.md`.
+
 ## Models
 
 Roles are fixed; the models bound to them are configurable. The defaults live
