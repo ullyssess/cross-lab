@@ -1,6 +1,6 @@
 ---
 name: cross-lab-development
-description: Execute a ready implementation plan with codex (OpenAI) as the implementer and Claude as controller + reviewer; findings loop until review is clean. Use on /cross-lab-development, "codex implements, Claude reviews", or when a plan from superpowers:writing-plans is ready for execution and the user wants a second model lab writing the code. Fall back to superpowers:subagent-driven-development only when codex is unavailable (limit/quota/auth/outage) or the task cannot run in an isolated worktree — say so before falling back.
+description: Execute a ready implementation plan with codex (OpenAI) as the implementer and Claude as controller + reviewer; findings loop until review is clean. Use on /cross-lab-development, "codex implements, Claude reviews", or when a plan from superpowers:writing-plans is ready for execution and the user wants a second model lab writing the code. Fall back to superpowers:subagent-driven-development only when codex is unavailable (limit/quota/auth/outage) or the task cannot run in an isolated worktree — say so before falling back. One loud exception: plan review, only when the project has scripts/gpt-review.py, may fall back to the OpenAI Responses API on a ChatGPT quota; the report header names the reviewer.
 ---
 
 # Cross-Lab Development
@@ -24,7 +24,13 @@ every time; that logic lives inside the scripts for this reason.
 cannot do the job:
 
 - codex unavailable — limit, quota, auth error, provider outage, out of
-  credits;
+  credits. **Plan review has one loud exception:** when the project has
+  `scripts/gpt-review.py`, a ChatGPT-subscription quota during plan review
+  is not this contraindication. The project's `scripts/xlab-plan-review.sh`
+  reviews the plan through the OpenAI Responses API and names the reviewer
+  in the report header (see `### Plan review by codex`). Auth, outage, task
+  implementation, and any project without that script still mean codex cannot
+  do the job;
 - the task needs tooling codex's sandbox lacks — Docker, a live database,
   network when the run pins `--network false`;
 - no isolated worktree available.
@@ -136,18 +142,33 @@ flag next to the roster and budget line when it is set; "the plan is small"
 is not a reason to skip it.
 
 1. After roster + budget, before Task 1, dispatch **in the background**
-   (`run_in_background: true`) with a net armed first (see `## Heartbeat`):
-   ```bash
-   bash "${CLAUDE_SKILL_DIR}/scripts/xlab-plan-review.sh" --plan "$PLAN" --worktree "$WORKTREE" --round 1 --model "$PLAN_REV_MODEL" --effort high
-   ```
+   (`run_in_background: true`) with a net armed first (see `## Heartbeat`).
    Plan review runs at `--effort high` (the script default is `xhigh`) — a
    read-only pass over one document; pass the same effort on every round.
    `$PLAN_REV_MODEL`: invocation override `plan_reviewer=…` > roster
    `plan_reviewer` > the effective implementer. Always pass it — the script's
-   own roster fallback never sees a per-run override. The report lands in
+   own roster fallback never sees a per-run override.
+
+   When the worktree has `scripts/gpt-review.py`, run the project's script.
+   That script is the one that can fall back loudly on a ChatGPT quota. Run
+   this command and not the plugin script:
+
+   ```bash
+   bash "$WORKTREE/scripts/xlab-plan-review.sh" --plan "$PLAN" --worktree "$WORKTREE" --round 1 --model "$PLAN_REV_MODEL" --effort high
+   ```
+
+   Without `scripts/gpt-review.py`, behavior is unchanged. Run the plugin
+   script instead:
+
+   ```bash
+   bash "${CLAUDE_SKILL_DIR}/scripts/xlab-plan-review.sh" --plan "$PLAN" --worktree "$WORKTREE" --round 1 --model "$PLAN_REV_MODEL" --effort high
+   ```
+
+   The report lands in
    `<worktree>/.cross-lab/plan-reviews/<branch-slug>-<plan-id>-r1.md` with
-   `plan_sha256`; codex's full transcript goes to `<report>.log`.
-2. **The exit code IS the verdict** — never read it from the report's prose:
+   `plan_sha256`; the full transcript goes to `<report>.log`.
+2. **The exit code IS the verdict** — never read APPROVED / REVISE / BLOCKED
+   from the report's prose. A `reviewer:` header only says who reviewed:
    - `0` APPROVED → note `plan review r1: APPROVED sha=<8 chars>`, go to Task 1.
    - `3` REVISE → **triage every finding**: either a plan fix, or a rejection
      with reasoning written into the report's `## Adjudication` section. Then
@@ -155,10 +176,42 @@ is not a reason to skip it.
      and writes that decision into the r2 report.
    - `4` BLOCKED (any round) → stop, escalate to the user with the reports.
      Likewise a **second rejection of the same finding** in r2.
-   - `7` → response rejected, round NOT spent; re-run the same round once,
-     then escalate.
+   - **Exit 7 (codex failed, round not spent).** If the report header
+     contains `reviewer: gpt-api (fallback, codex quota)` or
+     `reviewer: gpt-api (fallback, forced)`, the OpenAI Responses API
+     fallback already ran (`scripts/gpt-review.py`). The verdict — exit `0`
+     APPROVED, `3` REVISE, `4` BLOCKED — is valid. Continue as after a codex
+     review; the round counts. If that header is absent, escalate as before:
+     re-run the same round once, then checkpoint, and do not loop. Non-quota
+     codex failures (auth, outage, a bad response) still exit 7 and do not
+     call the API. Never run `codex` with `OPENAI_API_KEY` set —
+     Codex-via-API-key is disabled for this org. The key belongs only to the
+     Responses API fallback.
    - `9` → there is no round 3. A plan that still needs work after r2 is a
      new plan (new file).
+
+   The fallback is the **one approved exception** to "never a silent model
+   fallback", and only when the project has `scripts/gpt-review.py`. It is
+   loud: stderr and the report header both name the reviewer. Flags, on the
+   project script: `XLAB_NO_API_FALLBACK=1` leaves a quota on exit 7 (no API
+   call); `XLAB_FORCE_API_FALLBACK=1` skips codex and the header says
+   `reviewer: gpt-api (fallback, forced)`; `XLAB_FALLBACK_MODEL` overrides
+   the fallback model (default: the model codex would have used).
+
+   The key is `OPENAI_API_KEY`, or, when that is empty, the macOS Keychain
+   service `openai-api-key` (`security find-generic-password -a "$USER" -s openai-api-key -w`).
+   The interactive `security add-generic-password -w` prompt (no value on
+   the command line) truncates input to 128 characters. An `sk-proj` key is
+   164 characters; a truncated entry returns HTTP 401. Tell the user to
+   store it from zsh; do not run this yourself, and do not take the key
+   from chat. `-U` replaces an existing item:
+
+   ```zsh
+   read -s "K?Klucz: " && security add-generic-password -U -a "$USER" -s openai-api-key -w "$K"; unset K
+   ```
+
+   Do not paste the key into the chat, a log, or a commit. The script does
+   not print it.
 3. **Hash gate for Task 1:** `plan_sha256` in the latest report must equal
    `shasum -a 256` of the current plan. A plan edited after the last report
    needs another round within the cap, or the user's explicit go.
@@ -229,6 +282,12 @@ planner's effort is a session setting the skill cannot change.
 **Quota exhaustion is not a licence to switch models.** If a roster model dies
 on a limit, stop, quote the raw error, and let the user choose: wait, or a
 single-run override to another model. Never write a fallback into the roster.
+**Never a silent model fallback.** The one approved exception is loud and
+narrow: plan review, only when the project has `scripts/gpt-review.py`, only
+for a ChatGPT-subscription quota (or `XLAB_FORCE_API_FALLBACK=1`). The report
+header says `reviewer: gpt-api (fallback, codex quota)` or
+`reviewer: gpt-api (fallback, forced)`, and the verdict stands. Without that
+header, nothing changed — see `### Plan review by codex`.
 
 **Cheap work may go to a cheaper model on purpose** — a mechanical task
 (transcription from a complete spec, rename, mass key add, lockfile regen,
@@ -432,7 +491,7 @@ them only on explicit user opt-in.
 | DONE_WITH_CONCERNS | read CONCERNS first; correctness/scope doubts → resolve before review; observations → note and proceed |
 | NEEDS_CONTEXT | answer via `xlab-dispatch.sh --resume SESSION_ID` with the missing context |
 | BLOCKED | (a) context problem → resume with context; (b) too hard → re-dispatch at higher effort; (c) 2 failed rounds → ASK THE USER whether a Claude subagent takes over (breaks cross-lab — their call); (d) plan wrong → escalate |
-| CLI error / quota exhausted | retry once; then report the exact error and offer plain SDD — never silently fall back |
+| CLI error / quota exhausted | retry once; then report the exact error and offer plain SDD — never silently fall back. Plan-review quota is the one loud exception, and only when the project has `scripts/gpt-review.py` (`### Plan review by codex`) |
 
 ## Heartbeat
 
@@ -490,6 +549,9 @@ the open `dispatch_id`s (exit code, artefacts) first.
   grant is unavoidably wider — there the snapshot/diff is the only net.
 - **Secrets:** don't point codex at secret-bearing files; the contract
   forbids reading them, but exclusion beats prohibition.
+- **No Codex-via-API-key.** Never run `codex` with `OPENAI_API_KEY` set.
+  Codex-via-API-key is disabled for this org. The key is only for the
+  plan-review Responses API fallback (`scripts/gpt-review.py`).
 - **Briefs via stdin** from scratch files (argv limits, process-listing
   leaks). Clean up scratch files per task.
 - **No codex self-review.** The final review is Claude's; do not
@@ -505,7 +567,9 @@ Never:
 - accept DONE without test evidence in TESTS;
 - skip the re-review after a fix round;
 - use `codex exec resume --last` (session race) — always the recorded id;
-- silently substitute a different model when a roster model is unavailable;
+- silently substitute a different model when a roster model is unavailable
+  (plan review's GPT API fallback is the one approved exception, and only
+  when the report header names `reviewer: gpt-api` — see `### Plan review by codex`);
 - probe a model by grepping codex's stdout — it echoes the prompt; check the
   `-o` file;
 - hardcode the superpowers plugin version or marketplace in paths;
